@@ -1108,8 +1108,10 @@ Brew method: ${method}. Problem: ${issue}`;
 // back in the same shape either way, so nothing else had to change.
 // 25/11/26: Google retired gemini-2.5-flash for new accounts (404) and named gemini-3.8-flash as its replacement.
 const GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
+// 30/11/26: a free Gemini key has a daily allowance PER MODEL, so when one model says "quota" the next one is tried.
+const GEMINI_THIRD_MODEL = 'gemini-3.1-flash-lite';
 async function callGemini(prompt, env, { maxTokens = 4000, search = false } = {}) {
-  const models = [env.GEMINI_MODEL || 'gemini-flash-latest', GEMINI_FALLBACK_MODEL];
+  const models = [env.GEMINI_MODEL || 'gemini-flash-latest', GEMINI_FALLBACK_MODEL, GEMINI_THIRD_MODEL];
   let lastErr = '';
   const tried = [];                                        // what each model said, so the email shows every failure, not just the last
   for (const model of [...new Set(models)]) {
@@ -1145,6 +1147,7 @@ async function callGemini(prompt, env, { maxTokens = 4000, search = false } = {}
       const msg = (data && data.error && data.error.message) || raw.slice(0, 160);
       lastErr = `${model} ${res.status}: ${msg.slice(0, 90)}`;
       if (res.status === 404) break;                       // model name not available: try the next one
+      if (res.status === 429 && !search) break;            // this model's free allowance is used up: try the next model (30/11/26)
       if ((res.status === 429 || res.status >= 500) && !/quota|billing|free tier/i.test(msg)) {
         if (attempt === 0) { await new Promise(r => setTimeout(r, 20000)); continue; }
         break;                                             // still busy: try the next model before giving up
@@ -1901,6 +1904,9 @@ async function runJobScan(env, listings, now = new Date()) {
     const slice = employers.slice(state.cursor, state.cursor + batch);
     for (const emp of slice) {
       if (!emp.url) continue;
+      // 30/11/26: once Google's free daily limit is hit, stop reading pages for this run
+      // (every further page would fail too and waste calls). They are read in the next scan.
+      if (state.quotaHit) { state.quotaSkipped = (state.quotaSkipped || 0) + 1; continue; }
       try {
         const roles = await scanEmployer(emp, env);
         if (!roles.length && emp._thinPage) state.notes.push(`${emp.name}: their careers page shows no readable job list (it probably loads in after the page opens).`);
@@ -1910,11 +1916,15 @@ async function runJobScan(env, listings, now = new Date()) {
         }
       } catch (e) {
         console.error('Job scan failed for', emp.name, String(e));
-        state.notes.push(`Couldn't read ${emp.name}'s careers page this week.`);
+        if (/\b429\b|quota/i.test(String(e && e.message || e))) { state.quotaHit = true; state.quotaSkipped = (state.quotaSkipped || 0) + 1; }
+        else state.notes.push(`Couldn't read ${emp.name}'s careers page this week.`);
       }
     }
     state.cursor += batch;
-    if (state.cursor >= employers.length) state.phase = 'discover';
+    if (state.cursor >= employers.length) {
+      state.phase = 'discover';
+      if (state.quotaSkipped) state.notes.push(`Google's free AI limit ran out part-way, so ${state.quotaSkipped} careers page${state.quotaSkipped === 1 ? '' : 's'} weren't checked this time. They'll be read in the next scan.`);
+    }
     await done();
     return;
   }
