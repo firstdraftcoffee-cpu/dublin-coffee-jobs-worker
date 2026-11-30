@@ -2180,7 +2180,8 @@ async function saveDraftIfNew(role, emp, listings, state, env) {
 async function discoverEmployers(env) {
   const employers = await getScanEmployers(env);
   // Up to 10 unconfirmed employers per week, each tried at most 3 times.
-  const toCheck = employers.filter(e => !e.url && !e.formOnly && (e.tries || 0) < 3).slice(0, 10);
+  // With the free Tavily search only 3 are looked up a day (each one is a search); otherwise 10.
+  const toCheck = employers.filter(e => !e.url && !e.formOnly && (e.tries || 0) < 3).slice(0, env.TAVILY_API_KEY ? 3 : 10);
   toCheck.forEach(e => { e.tries = (e.tries || 0) + 1; });
   const missing = toCheck.map(e => e.name);
   const known = employers.map(e => e.name);
@@ -2190,7 +2191,12 @@ Task 2: find up to 4 MORE INDEPENDENT employers based in Ireland (specialty caf�
 Only use the employer's own website or their own hiring page. Hiring platform pages are best (Workable, Recruitee, Greenhouse, Lever, BambooHR, SmartRecruiters, Personio, Teamtailor): if the careers page sends people to one, give that platform link. Never use Indeed, LinkedIn, Jobs.ie, IrishJobs, JobsIreland, Glassdoor or recruitment agencies.
 When finished, reply with ONLY a JSON array, no other text: [{"name": "...", "type": "short description", "url": "https://...", "formOnly": false}], including Task 1 results under their exact names above. Leave out any employer whose careers page you could not find.`;
 
-  const found = await callClaudeWithSearch(prompt, env);
+  const dayQueries = [
+    'independent specialty coffee roaster or café Ireland careers "join the team" jobs',
+    'artisan bakery or bakery café Ireland careers "work with us" vacancies',
+    ...missing.map(n => `${n} Ireland careers jobs vacancies`)
+  ];
+  const found = await callClaudeWithSearch(prompt, env, 6, dayQueries.map(q => q));
   const start = found.indexOf('['), end = found.lastIndexOf(']');
   if (start < 0 || end < start) return [];
   let items; try { items = JSON.parse(found.slice(start, end + 1)); } catch { return []; }
@@ -2227,7 +2233,21 @@ When finished, reply with ONLY a JSON array, no other text: [{"name": "...", "ty
 // Claude with web search. Keeps each run small (few searches) so it stays
 // inside the account's per-minute limits; if a limit or a busy server is hit,
 // waits a minute and tries once more. Errors carry a short, readable reason.
-async function callClaudeWithSearch(prompt, env, maxUses = 6) {
+async function callClaudeWithSearch(prompt, env, maxUses = 6, queries = null) {
+  // 30/11/26: when a free Tavily key is set, the web search is done by Tavily and the
+  // (free) Gemini key only reads the results. Google's own search grounding needs
+  // billing on the Gemini key; this route doesn't.
+  if (env.TAVILY_API_KEY && queries && queries.length) {
+    const block = await tavilyBlock(queries, env);
+    if (!block) return '[]';
+    return callGemini(`${prompt}
+
+WEB SEARCH RESULTS (a web search was already done for you; you cannot search yourself). Each line is: title | link | what the page says.
+Use ONLY these results. Never invent an employer, link, email address or Instagram handle: if a detail isn't shown here, leave it empty or skip that employer.
+${block}
+
+Now give your answer. Reply with ONLY a JSON array as described above, no other text.`, env, { maxTokens: 8000 });
+  }
   if (env.GEMINI_API_KEY) return callGemini(prompt, env, { maxTokens: 8000, search: true });
   let messages = [{ role: 'user', content: prompt }];
   let text = '';
@@ -2258,6 +2278,113 @@ async function callClaudeWithSearch(prompt, env, maxUses = 6) {
     messages = [...messages, { role: 'assistant', content: data.content }];
   }
   return text;
+}
+
+// ── Free web search (Tavily, free plan: 1,000 searches a month, no card) ──────────
+// Added 30/11/26 because Gemini's own search needs billing on the key.
+async function tavilySearch(query, env, { max = 8, recent = true } = {}) {
+  let res, raw;
+  try {
+    res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${env.TAVILY_API_KEY}` },
+      body: JSON.stringify({ query, search_depth: 'basic', max_results: max, include_answer: false, ...(recent ? { time_range: 'month' } : {}) }),
+      signal: AbortSignal.timeout(25000)
+    });
+    raw = await res.text();
+  } catch (e) {
+    throw new Error(`web search failed (Tavily gave no answer in time: ${String(e && e.name || e)})`);
+  }
+  let data = null; try { data = JSON.parse(raw); } catch {}
+  if (!res.ok || !data || !Array.isArray(data.results)) {
+    const d = data && (data.detail || data.error || data.message);
+    const msg = typeof d === 'string' ? d : (d && d.error) || raw.slice(0, 120);
+    throw new Error(`web search failed (Tavily ${res.status}: ${String(msg).slice(0, 120)})`);
+  }
+  return data.results.map(r => ({
+    title: String(r.title || '').replace(/\s+/g, ' ').slice(0, 120),
+    url: String(r.url || ''),
+    text: String(r.content || '').replace(/\s+/g, ' ').slice(0, 500)
+  })).filter(r => r.url);
+}
+
+async function tavilyBlock(queries, env, opts) {
+  const seen = new Set(), lines = [];
+  for (const q of queries) {
+    for (const r of await tavilySearch(q, env, opts)) {
+      if (seen.has(r.url)) continue;
+      seen.add(r.url);
+      lines.push(`- ${r.title} | ${r.url} | ${r.text}`);
+    }
+  }
+  return lines.join('\n').slice(0, 24000);
+}
+
+const NOT_AN_EMPLOYER_SITE = /(^|\.)(instagram|facebook|linkedin|tiktok|twitter|x|tripadvisor|yelp|indeed|irishjobs|jobs|jobsireland|glassdoor|google|wikipedia|youtube|justeat|deliveroo|ubereats|pinterest|reddit|eventbrite|yell|golden pages|goldenpages|independent|irishtimes|rte|thejournal|businessplus|failteireland|restaurants|menupix)\./i;
+const EMAIL_IN_TEXT = /[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/gi;
+
+function pickEmployerEmail(text, website) {
+  let host = '';
+  try { host = new URL(website).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; }
+  if (!host) return '';
+  for (const m of String(text || '').match(EMAIL_IN_TEXT) || []) {
+    const email = validInviteEmail(m);
+    if (!email) continue;
+    const dom = email.split('@')[1];
+    // Only an address on the employer's own website, never a guess.
+    if (dom === host || host.endsWith('.' + dom) || dom.endsWith('.' + host)) return email;
+  }
+  return '';
+}
+
+async function fetchSmallPage(url) {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; DublinCoffeeJobs/1.0)' }, signal: AbortSignal.timeout(8000), redirect: 'follow' });
+    if (!res.ok) return '';
+    return (await res.text()).slice(0, 300000);
+  } catch { return ''; }
+}
+
+// The search results rarely show an employer's contact email. For employers with none,
+// find their own website (one search each, at most 3 a step) and read its home and
+// contact page for a general inbox. Page reads are capped so a step stays small.
+async function enrichInviteLeads(found, env) {
+  let lookups = 0, fetches = 0;
+  for (const it of found) {
+    if (!it || !it.employer || validInviteEmail(it.email)) continue;
+    let website = cleanUrl(it.website);
+    if (website) { try { if (NOT_AN_EMPLOYER_SITE.test(new URL(website).hostname) || BLOCKED_JOB_SITES.test(new URL(website).hostname)) website = ''; } catch { website = ''; } }
+    let extra = '';
+    if (!website && lookups < 3) {
+      lookups++;
+      try {
+        const rs = await tavilySearch(`${it.employer} ${it.location || 'Ireland'} cafe restaurant bakery official website contact`, env, { max: 6, recent: false });
+        for (const r of rs) {
+          let h = ''; try { h = new URL(r.url).hostname; } catch {}
+          if (!h) continue;
+          if (/instagram\.com$/i.test(h) && !it.instagram) { const m = r.url.match(/instagram\.com\/([a-z0-9._]{2,30})/i); if (m && !/^(p|reel|explore|accounts)$/i.test(m[1])) it.instagram = m[1]; }
+          if (!website && !NOT_AN_EMPLOYER_SITE.test(h) && !BLOCKED_JOB_SITES.test(h)) { website = cleanUrl(r.url); extra = r.text; }
+        }
+      } catch {}
+    }
+    if (!website) continue;
+    it.website = website;
+    let email = pickEmployerEmail(extra, website);
+    if (!email && fetches < 6) {
+      fetches++;
+      const home = await fetchSmallPage(website);
+      email = pickEmployerEmail(home, website);
+      if (!email && fetches < 6) {
+        const m = home.match(/href=["']([^"']*contact[^"']*)["']/i);
+        let contactUrl = '';
+        try { contactUrl = m ? new URL(m[1], website).href : ''; } catch {}
+        if (contactUrl && contactUrl.startsWith('http')) { fetches++; email = pickEmployerEmail(await fetchSmallPage(contactUrl), website); }
+      }
+      if (!it.instagram) { const im = home.match(/instagram\.com\/([a-z0-9._]{2,30})/i); if (im && !/^(p|reel|explore|accounts|share)$/i.test(im[1])) it.instagram = im[1]; }
+    }
+    if (email) it.email = email;
+  }
+  return found;
 }
 
 // How coffee-focused a job title is — used to pick each employer's top three.
@@ -2598,13 +2725,13 @@ async function isOptedOut(email, env) {
 // search stays small and looks somewhere different.
 function inviteFocuses() {
   return [
-    { label: 'Dublin cafés', ask: 'independent specialty coffee shops, cafés and small café groups in Dublin (city and county)' },
-    { label: 'bakeries and roasters', ask: 'bakeries, bakery-cafés, coffee roasters and artisan food producers anywhere in Ireland (including roastery, production, packing and dispatch roles)' },
-    { label: 'restaurants and hotels', ask: 'independent restaurants, wine bars, bars, hotels and contract caterers in Dublin' },
-    { label: 'outside Dublin', ask: 'cafés, coffee shops, bakeries, restaurants and hotels in Cork, Galway, Limerick, Kilkenny, Wicklow, Kildare, Meath, Louth and the rest of Ireland outside Dublin' },
+    { label: 'Dublin cafés', ask: 'independent specialty coffee shops, cafés and small café groups in Dublin (city and county)', q: ['barista vacancy independent coffee shop Dublin hiring now', '"we are hiring" barista café Dublin'] },
+    { label: 'bakeries and roasters', ask: 'bakeries, bakery-cafés, coffee roasters and artisan food producers anywhere in Ireland (including roastery, production, packing and dispatch roles)', q: ['bakery baker pastry vacancy Ireland hiring now', 'coffee roaster roastery production assistant job Ireland'] },
+    { label: 'restaurants and hotels', ask: 'independent restaurants, wine bars, bars, hotels and contract caterers in Dublin', q: ['restaurant wine bar hotel waiting staff chef vacancy Dublin hiring now', 'café staff catering jobs Dublin hiring now'] },
+    { label: 'outside Dublin', ask: 'cafés, coffee shops, bakeries, restaurants and hotels in Cork, Galway, Limerick, Kilkenny, Wicklow, Kildare, Meath, Louth and the rest of Ireland outside Dublin', q: ['barista café job vacancy Cork Galway Limerick hiring now', 'bakery restaurant hotel staff jobs Kilkenny Wicklow Kildare Meath Louth hiring now'] },
     seasonalOn()
-      ? { label: 'Christmas roles', ask: 'temporary, seasonal and Christmas roles at cafés, coffee kiosks, Christmas markets, festive pop-ups, food halls and hotels in Ireland' }
-      : { label: 'senior roles', ask: 'head barista, café manager, supervisor, head chef and bakery manager roles at independent businesses in Ireland' },
+      ? { label: 'Christmas roles', ask: 'temporary, seasonal and Christmas roles at cafés, coffee kiosks, Christmas markets, festive pop-ups, food halls and hotels in Ireland', q: ['Christmas seasonal temporary jobs café coffee kiosk Ireland', 'Christmas market festive pop-up food hall staff jobs Dublin'] }
+      : { label: 'senior roles', ask: 'head barista, café manager, supervisor, head chef and bakery manager roles at independent businesses in Ireland', q: ['head barista café manager supervisor vacancy independent Ireland', 'head chef bakery manager vacancy independent Ireland'] },
   ];
 }
 
@@ -2660,7 +2787,8 @@ Also skip these, which are already on our board or were contacted recently: ${[.
 Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job title", "location": "town or county", "email": "... or empty", "instagram": "handle or empty", "website": "https://their own site"}]`;
   let found = [];
   try {
-    found = parseJsonArray(await callClaudeWithSearch(prompt, env, 12));
+    found = parseJsonArray(await callClaudeWithSearch(prompt, env, 12, focus.q));
+    if (env.TAVILY_API_KEY) found = await enrichInviteLeads(found.slice(0, 10), env);
   } catch (e) {
     state.leadSearchFailed = true;
     // Only say so in the email once the retry has failed too.
