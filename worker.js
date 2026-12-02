@@ -2308,6 +2308,11 @@ const HIRING_TERMS = ['barista', 'café assistant', 'bakery', 'chef de partie', 
 const IRISH_PLACE = /\b(ireland|dublin|cork|galway|limerick|waterford|kilkenny|wicklow|kildare|meath|louth|kerry|clare|mayo|sligo|donegal|wexford|carlow|laois|offaly|westmeath|tipperary|cavan|monaghan|leitrim|roscommon|longford|bray|swords|howth|malahide|dun laoghaire|dún laoghaire|drogheda|dundalk|navan|athlone)\b/i;
 const CAFE_ROLE = /(barista|caf[eé]|coffee|baker|bakery|pastry|chef|cook|kitchen|porter|waiter|waitress|server|front of house|host|bar staff|bartender|commis|catering|restaurant|hospitality)/i;
 
+const BIG_EMPLOYER = /(hotel|resort|accor|marriott|hilton|hyatt|radisson|aramark|sodexo|starbucks|mcdonald|supervalu|dalata|baxterstorey)|\b(compass|ch&co|elior|costa|subway|burger king|tesco|dunnes|lidl|aldi|centra|spar|circle k|applegreen|maxol|insomnia|gather)\b/i;
+function looseName(n) {
+  return String(n || '').toLowerCase().replace(/\b(ireland|irish|group|ltd|limited|the|and|co|company|dublin)\b/g, '').replace(/[^a-z0-9]/g, '');
+}
+
 function nameFromAccount(id) {
   return String(id || '').replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).trim().slice(0, 60);
 }
@@ -2346,6 +2351,12 @@ async function discoverHiringPages(env, dayOfYear = Math.floor(Date.now() / 8640
     if (!irish || !cafe) continue;
     const name = nameFromAccount(a.id);
     if (!name || knownNames.has(name.toLowerCase()) || REMOVED_EMPLOYERS.test(name)) continue;
+    // 02/12/26: independents and small groups only. Big hotel groups, contract caterers and chains are skipped
+    // (we have enough), and a long job list is a sign of a big employer.
+    if (offers.length > 25 || BIG_EMPLOYER.test(name)) continue;
+    // "Aramark" is the same company as "Aramark Ireland": match names loosely.
+    const loose = looseName(name);
+    if (loose.length >= 4 && [...knownNames].some(k => { const kl = looseName(k); return kl && (kl === loose || (kl.length >= 4 && (kl.includes(loose) || loose.includes(kl)))); })) continue;
     const url = a.kind === 'workable' ? `https://apply.workable.com/${a.id}/`
       : a.kind === 'recruitee' ? `https://${a.id}.recruitee.com`
       : a.kind === 'teamtailor' ? `https://${a.id}.teamtailor.com/jobs`
