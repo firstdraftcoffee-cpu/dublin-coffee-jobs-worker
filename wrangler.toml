@@ -2,6 +2,11 @@ name = "cv-review"
 main = "worker.js"
 compatibility_date = "2026-07-25"
 
+# 02/12/26: run from Ireland. Google's Gemini sometimes refused requests with "User location is not supported"
+# when Cloudflare ran the worker from an unsupported place. This runs it in the data centre nearest AWS Ireland.
+[placement]
+region = "aws:eu-west-1"
+
 [vars]
 SITE_URL = "https://dublincoffeejobs.com"
 # Where the Monday jobs email, Group paste notes and flag alerts go.
