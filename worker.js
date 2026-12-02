@@ -2393,7 +2393,10 @@ async function tavilySearch(query, env, { max = 8, recent = true, domains = null
 async function tavilyBlock(queries, env, opts) {
   const seen = new Set(), lines = [];
   for (const q of queries) {
-    for (const r of await tavilySearch(q, env, opts)) {
+    // A query can be plain text, or { q, domains } to search only certain sites (02/12/26: Indeed, to see who is hiring).
+    const query = typeof q === 'string' ? q : q.q;
+    const o = typeof q === 'string' ? opts : { ...(opts || {}), domains: q.domains };
+    for (const r of await tavilySearch(query, env, o)) {
       if (seen.has(r.url)) continue;
       seen.add(r.url);
       lines.push(`- ${r.title} | ${r.url} | ${r.text}`);
@@ -2869,7 +2872,9 @@ Also skip these, which are already on our board or were contacted recently: ${[.
 Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job title", "location": "town or county", "email": "... or empty", "instagram": "handle or empty", "website": "https://their own site"}]`;
   let found = [];
   try {
-    found = parseJsonArray(await callClaudeWithSearch(prompt, env, 12, focus.q));
+    // 02/12/26: Ger OK'd Indeed as a way to see who is hiring (not to copy listings): one extra search per focus limited to Indeed.
+    const inviteQueries = env.TAVILY_API_KEY ? [...focus.q, { q: focus.q[0], domains: ['ie.indeed.com'] }] : focus.q;
+    found = parseJsonArray(await callClaudeWithSearch(prompt, env, 12, inviteQueries));
     if (env.TAVILY_API_KEY) found = await enrichInviteLeads(found.slice(0, 10), env);
   } catch (e) {
     state.leadSearchFailed = true;
