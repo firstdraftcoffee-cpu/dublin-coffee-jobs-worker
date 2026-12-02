@@ -1936,6 +1936,13 @@ async function runJobScan(env, listings, now = new Date()) {
       console.error('Employer discovery failed:', String(e));
       state.notes.push(`Couldn't search for new employers this time. Reason: ${String(e.message || e).slice(0, 300)}`);
     }
+    try {
+      const more = await discoverHiringPages(env);
+      if (more.length) state.addedEmployers = [...(state.addedEmployers || []), ...more];
+    } catch (e) {
+      console.error('Hiring-page search failed:', String(e));
+      state.notes.push(`Couldn't search hiring systems for new employers this time. Reason: ${String(e.message || e).slice(0, 200)}`);
+    }
     state.phase = isFreeLaunch(env) ? 'leads' : 'ready';
     await done();
     return;
@@ -2290,15 +2297,80 @@ Now give your answer. Reply with ONLY a JSON array as described above, no other 
   return text;
 }
 
+// ── Finds employers by their hiring-system pages (added 02/12/26) ──────────────
+// The scan only knows the employers on its list, so the same ones come up every
+// day. This searches the hiring systems that Irish cafés and restaurants use
+// (Workable, Recruitee, Teamtailor and so on), reads each new employer's public
+// job feed, and adds the ones that are in Ireland and hiring for café or
+// hospitality roles. No AI step, just Tavily plus the feeds the scan already reads.
+const HIRING_SYSTEM_SITES = ['apply.workable.com', 'recruitee.com', 'teamtailor.com', 'bamboohr.com', 'jobs.personio.com', 'jobs.personio.de', 'smartrecruiters.com'];
+const HIRING_TERMS = ['barista', 'café assistant', 'bakery', 'chef de partie', 'front of house', 'kitchen porter', 'coffee roaster', 'waiter waitress', 'commis chef', 'bar staff'];
+const IRISH_PLACE = /\b(ireland|dublin|cork|galway|limerick|waterford|kilkenny|wicklow|kildare|meath|louth|kerry|clare|mayo|sligo|donegal|wexford|carlow|laois|offaly|westmeath|tipperary|cavan|monaghan|leitrim|roscommon|longford|bray|swords|howth|malahide|dun laoghaire|dún laoghaire|drogheda|dundalk|navan|athlone)\b/i;
+const CAFE_ROLE = /(barista|caf[eé]|coffee|baker|bakery|pastry|chef|cook|kitchen|porter|waiter|waitress|server|front of house|host|bar staff|bartender|commis|catering|restaurant|hospitality)/i;
+
+function nameFromAccount(id) {
+  return String(id || '').replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).trim().slice(0, 60);
+}
+
+async function discoverHiringPages(env, dayOfYear = Math.floor(Date.now() / 86400000)) {
+  if (!env.TAVILY_API_KEY) return [];
+  const employers = await getScanEmployers(env);
+  const knownAts = new Set();
+  for (const e of employers) {
+    const a = e.url ? detectAts(e.url, '') : null;
+    if (a) knownAts.add(`${a.kind}:${a.id.toLowerCase()}`);
+  }
+  const knownNames = new Set(employers.map(e => e.name.toLowerCase()));
+  // Three searches a day, a different mix of roles each day.
+  const terms = [0, 1, 2].map(i => HIRING_TERMS[(dayOfYear * 3 + i) % HIRING_TERMS.length]);
+  const candidates = new Map();
+  for (const term of terms) {
+    let results = [];
+    try { results = await tavilySearch(`${term} jobs Dublin Ireland`, env, { max: 10, recent: true, domains: HIRING_SYSTEM_SITES }); }
+    catch (e) { if (!candidates.size) throw e; break; }
+    for (const r of results) {
+      const a = detectAts(r.url, '');
+      if (!a) continue;
+      const key = `${a.kind}:${a.id.toLowerCase()}`;
+      if (!knownAts.has(key) && !candidates.has(key)) candidates.set(key, a);
+    }
+  }
+  const added = [];
+  for (const [key, a] of candidates) {
+    if (added.length >= 3) break;
+    let offers;
+    try { offers = await fetchAtsOffers(a); } catch { continue; }
+    if (!offers || !offers.length) continue;
+    const irish = offers.some(o => IRISH_PLACE.test(o.location || ''));
+    const cafe = offers.some(o => CAFE_ROLE.test(o.title || ''));
+    if (!irish || !cafe) continue;
+    const name = nameFromAccount(a.id);
+    if (!name || knownNames.has(name.toLowerCase()) || REMOVED_EMPLOYERS.test(name)) continue;
+    const url = a.kind === 'workable' ? `https://apply.workable.com/${a.id}/`
+      : a.kind === 'recruitee' ? `https://${a.id}.recruitee.com`
+      : a.kind === 'teamtailor' ? `https://${a.id}.teamtailor.com/jobs`
+      : a.kind === 'bamboohr' ? `https://${a.id}.bamboohr.com/careers`
+      : a.kind === 'personio' ? `https://${a.id}.jobs.personio.com`
+      : a.kind === 'smartrecruiters' ? `https://careers.smartrecruiters.com/${a.id}`
+      : '';
+    if (!url || !detectAts(url, '')) continue;
+    employers.push({ name, type: 'Found by hiring-system search', url });
+    knownNames.add(name.toLowerCase()); knownAts.add(key);
+    added.push(`${name} (found on their hiring page)`);
+  }
+  if (added.length) await env.FDC_STORE.put('scan:employers', JSON.stringify(employers));
+  return added;
+}
+
 // ── Free web search (Tavily, free plan: 1,000 searches a month, no card) ──────────
 // Added 30/11/26 because Gemini's own search needs billing on the key.
-async function tavilySearch(query, env, { max = 8, recent = true } = {}) {
+async function tavilySearch(query, env, { max = 8, recent = true, domains = null } = {}) {
   let res, raw;
   try {
     res = await fetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${env.TAVILY_API_KEY}` },
-      body: JSON.stringify({ query, search_depth: 'basic', max_results: max, include_answer: false, ...(recent ? { time_range: 'month' } : {}) }),
+      body: JSON.stringify({ query, search_depth: 'basic', max_results: max, include_answer: false, ...(recent ? { time_range: 'month' } : {}), ...(domains && domains.length ? { include_domains: domains } : {}) }),
       signal: AbortSignal.timeout(25000)
     });
     raw = await res.text();
