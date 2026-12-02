@@ -1847,7 +1847,7 @@ function cleanUrl(u) {
 
 // Taken off the scan, and never offered as invites, at Ger's request
 // (05/11/26 Pinecone: careers page shows an old job; 20/11/26 Boojum, Ground Coffee).
-const REMOVED_EMPLOYERS = /^\s*(pinecone coffee|boojum|ground coffee)\b/i;
+const REMOVED_EMPLOYERS = /^\s*(pinecone coffee|boojum|ground coffee|dublin barista school)\b/i;   // 02/12/26 Dublin Barista School: Ger asked, never invite or scan
 
 async function getScanEmployers(env) {
   const raw = await env.FDC_STORE.get('scan:employers');
