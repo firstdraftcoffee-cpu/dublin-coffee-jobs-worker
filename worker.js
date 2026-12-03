@@ -178,7 +178,8 @@ export default {
     try {
       if (path.startsWith('/auth/')) return await dcjAuthRoute(path,request,env);
       // Temporary privacy containment pending verified employer access.
-      const paused = new Set(['/apply', '/applicants', '/applicants/remove',
+      // 03/12/26: /apply reopened at Ger's request (applications go straight to the employer's email; the employer's address comes from the listing, not the browser).
+      const paused = new Set(['/applicants', '/applicants/remove',
         '/upload/file', '/listings/edit', '/cv/full/start', '/cv/full/result']);
       if (paused.has(path) || path.startsWith('/admin/')) {
         return new Response(JSON.stringify({error:'Temporarily unavailable for security maintenance'}), {
