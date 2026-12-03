@@ -349,7 +349,6 @@ Brew method: ${method}. Problem: ${issue}`;
           record.expiresAt = Date.now() + ttl * 1000;
           await env.FDC_STORE.put(`listing:${id}`, JSON.stringify(record), { expirationTtl: ttl });
           ctx.waitUntil(postToSocial(record, env));
-          ctx.waitUntil(notifyGroupPost(record, env));
           ctx.waitUntil(sendListingConfirmation(record, env));
           return jsonResponse({ published: true, id }, 200, ALLOWED_ORIGIN);
         }
@@ -366,7 +365,6 @@ Brew method: ${method}. Problem: ${issue}`;
           record.expiresAt = Date.now() + ttl * 1000;
           await env.FDC_STORE.put(`listing:${id}`, JSON.stringify(record), { expirationTtl: ttl });
           ctx.waitUntil(postToSocial(record, env));
-          ctx.waitUntil(notifyGroupPost(record, env));
           ctx.waitUntil(sendListingConfirmation(record, env));
           return jsonResponse({ published: true, free: true, id }, 200, ALLOWED_ORIGIN);
         }
@@ -380,7 +378,6 @@ Brew method: ${method}. Problem: ${issue}`;
             record.expiresAt = Date.now() + ttl * 1000;
             await env.FDC_STORE.put(`listing:${id}`, JSON.stringify(record), { expirationTtl: ttl });
             ctx.waitUntil(postToSocial(record, env));
-            ctx.waitUntil(notifyGroupPost(record, env));
             ctx.waitUntil(sendListingConfirmation(record, env));
             return jsonResponse({ published: true, id }, 200, ALLOWED_ORIGIN);
           }
@@ -502,7 +499,6 @@ Brew method: ${method}. Problem: ${issue}`;
               await env.FDC_STORE.delete(`pending:${listingId}`);
               if (record.kind === 'job' || record.kind === 'shift_need') {
                 ctx.waitUntil(postToSocial(record, env));
-                ctx.waitUntil(notifyGroupPost(record, env));
                 ctx.waitUntil(sendListingConfirmation(record, env));
               }
             }
@@ -1330,10 +1326,10 @@ function contactRevealText(d) {
 }
 
 // One wording for every listing type, used by both the automatic
-// Facebook Page / Instagram post and the Group paste email.
+// Facebook Page / Instagram post.
 // Every job post also tells employers they can post for free (20/11/26).
 function hiringLine(env) {
-  return `\n\nHiring? ${isFreeLaunch(env) ? 'Post your job free until the new year' : 'Post your job'}: ${env.SITE_URL}/job-board.html`;
+  return `\n\nHiring? ${isFreeLaunch(env) ? 'Post your job free' : 'Post your job'}: ${env.SITE_URL}/job-board.html`;
 }
 
 function listingCaption(record, env) {
@@ -1353,12 +1349,6 @@ function listingCaption(record, env) {
     return { url, title: `${d.role || 'Staff'} available`, text: `Available for shifts: ${d.role || 'hospitality staff'}${d.years ? ' (' + d.years + ' yrs experience)' : ''}\n${join(d.area, days, d.rate ? 'from ' + d.rate : '')}\n\nShort-staffed? Get in touch free: ${url}` };
   }
   return { url, title: d.role, text: `Shift cover needed: ${d.role} at ${d.venue}\n${join(d.location, [d.date, d.hours].filter(Boolean).join(' '), d.rate)}\n\nDetails: ${url}` };
-}
-
-async function notifyGroupPost(record, env) {
-  if (!env.ALERT_EMAIL_TO) return;
-  const { title, text: caption } = listingCaption(record, env);
-  await sendEmailTo(env, env.ALERT_EMAIL_TO, `Paste into the DCJ Group: ${title}`, `A new listing just went live and posted to Instagram + the Facebook Page automatically.\n\nThe Facebook Group still needs a manual paste (Meta doesn't allow apps to auto-post into Groups) — here's the text, ready to copy:\n\n---\n${caption}\n---`);
 }
 
 async function sendListingConfirmation(record, env) {
@@ -2953,7 +2943,7 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
 
 // The Instagram message Ger can paste when an employer has no general email.
 function dmText(d, env) {
-  return `Hi ${d.employer} team! We spotted you're hiring${d.role ? ' a ' + d.role : ''}. We run Dublin Coffee Jobs (23k followers): listing is free until the new year, takes two minutes, and gets shared on our Instagram and Facebook. Post it here: ${env.SITE_URL || 'https://dublincoffeejobs.com'}/job-board.html`;
+  return `Hi ${d.employer} team! We spotted you're hiring${d.role ? ' a ' + d.role : ''}. We run Dublin Coffee Jobs (23k followers): listing is free for now, takes two minutes, and gets shared on our Instagram and Facebook. Post it here: ${env.SITE_URL || 'https://dublincoffeejobs.com'}/job-board.html`;
 }
 
 function inviteEmailText(lead, inv, env) {
@@ -2962,7 +2952,7 @@ function inviteEmailText(lead, inv, env) {
 
 ${lead.noAd ? `Next time you're hiring, we'd love to help.` : `We noticed you're hiring a ${lead.role}${lead.location ? ' in ' + lead.location : ''}.`} Dublin Coffee Jobs is Ireland's coffee and hospitality jobs community: 23,000 followers, 10 years running.
 
-Listing is free until the new year. ${lead.noAd ? `Whenever you have a role to fill, tap below to add it. It takes about two minutes:` : `If you'd like your role on it, tap below. The details are already filled in, so it takes about a minute:`}
+Listing is free for now. ${lead.noAd ? `Whenever you have a role to fill, tap below to add it. It takes about two minutes:` : `If you'd like your role on it, tap below. The details are already filled in, so it takes about a minute:`}
 ${base}/invite/yes?id=${inv.id}&t=${inv.token}
 
 It goes live straight away and gets shared on our Instagram and Facebook. Applications come straight to you.
@@ -3005,7 +2995,7 @@ function inviteForm(esc, inv, error, v) {
   const val = (k, d) => esc(v[k] != null ? v[k] : d);
   const types = ['Full time', 'Part time', 'Contract', 'Seasonal'];
   return `<h1>Your listing on Dublin Coffee Jobs</h1>
-<p class="meta">Check the details, add a salary, and tap the button. It goes live straight away and is shared on Instagram and Facebook. Free until the new year.</p>
+<p class="meta">Check the details, add a salary, and tap the button. It goes live straight away and is shared on Instagram and Facebook. Free for now.</p>
 ${error ? `<p style="color:#b4532a"><strong>${esc(error)}</strong></p>` : ''}
 <form method="POST" action="/invite/publish" class="card">
 <input type="hidden" name="id" value="${esc(inv.id)}"><input type="hidden" name="t" value="${esc(inv.token)}">
@@ -3076,7 +3066,7 @@ async function handleInviteRoute(path, request, url, env, ctx) {
     if (!l) return sentAlready();
     const result = await sendInvite(l, env);
     return scanPage('Sent', esc => result === 'sent'
-      ? `<h1>Invite sent ✓</h1><p>${esc(l.employer)} has been invited. If they tap yes, their job goes live and you'll get the usual "Paste into the DCJ Group" email.</p>`
+      ? `<h1>Invite sent ✓</h1><p>${esc(l.employer)} has been invited. If they tap yes, their job goes live.</p>`
       : `<h1>Not sent</h1><p>${esc(l.employer)}: ${esc(result)}, so no second email went out.</p>`);
   }
   if (path === '/scan/invite-all' && request.method === 'GET') {
@@ -3136,7 +3126,6 @@ ${rows.map(r => `<div class="card"><strong>${esc(r.l.employer)}</strong><div cla
     await env.FDC_STORE.put(`listing:${id}`, JSON.stringify(record), { expirationTtl: ttl });
     await env.FDC_STORE.put(`invite:${inv.id}`, JSON.stringify({ ...inv, usedListingId: id, usedAt: Date.now() }), { expirationTtl: 60 * 60 * 24 * 60 });
     ctx.waitUntil(postToSocial(record, env));
-    ctx.waitUntil(notifyGroupPost(record, env));
     ctx.waitUntil(sendListingConfirmation(record, env));
     return scanPage('Live', esc => `<h1>You're live ✓</h1><p><strong>${esc(v.title)}</strong> at ${esc(v.venue)} is on Dublin Coffee Jobs now and going out on Instagram and Facebook.</p><p><a href="${site}/job-board.html?id=${esc(id)}">See your listing</a></p><p class="meta">Got more roles? Post them free any time at <a href="${site}/job-board.html">dublincoffeejobs.com</a>.</p>`);
   }
@@ -3165,7 +3154,7 @@ ${rows.map(r => `<div class="card"><strong>${esc(r.l.employer)}</strong><div cla
 
 // ═══════════════════════════════════════════════════════════════════
 // SOCIAL QUEUE — scanned jobs Ger approves go on the board at once, but
-// their Instagram/Facebook posts (and the Group paste note) go out one
+// their Instagram/Facebook posts go out one
 // per hour, 8am–9pm Dublin time, so "Post all" doesn't flood the feed.
 // KV: socialq:<time>-<listingId> (30 days), social:lastQueuedPost.
 // ═══════════════════════════════════════════════════════════════════
@@ -3191,7 +3180,6 @@ async function runSocialQueue(env, ctx, now = new Date()) {
     if (record.flagged) continue;
     await env.FDC_STORE.put('social:lastQueuedPost', String(now.getTime()));
     await postToSocial(record, env);
-    await notifyGroupPost(record, env);
     return;                                   // one per run
   }
 }
