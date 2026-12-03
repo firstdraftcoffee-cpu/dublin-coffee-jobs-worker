@@ -1099,7 +1099,7 @@ Brew method: ${method}. Problem: ${issue}`;
     // Monday jobs scan — does a small slice each hour (see runJobScan).
     try { await runJobScan(env, listings); } catch (e) { console.error('Job scan error:', String(e)); }
     try { await runSocialQueue(env, ctx); } catch (e) { console.error('Social queue error:', String(e)); }
-    try { await runWeeklyStoryEmail(env); } catch (e) { console.error('Weekly story email error:', String(e)); }
+    try { await runWeeklyStory(env); } catch (e) { console.error('Weekly story error:', String(e)); }
     try { await runSpottedLinkCheck(env, listings); } catch (e) { console.error('Link check error:', String(e)); }
   }
 };
@@ -2548,7 +2548,7 @@ async function sendScanEmail(state, env) {
   const text = [];
   html.push(`<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:#f5efe6;padding:20px 14px;color:#161310;"><div style="max-width:560px;margin:0 auto;">
 <p style="margin:0;color:#b4532a;font-size:12px;letter-spacing:.08em;text-transform:uppercase;">Dublin Coffee Jobs · ${esc(date)}</p>
-<h1 style="font-size:22px;margin:6px 0 4px;">${shown.length ? `${shown.length} job${shown.length === 1 ? '' : 's'} from ${employers} employer${employers === 1 ? '' : 's'}` : 'No new jobs this time'}${leads.length + (state.dmLeads || []).length ? ` · ${leads.length + (state.dmLeads || []).length} to invite` : ''}</h1>
+<h1 style="font-size:22px;margin:6px 0 4px;">${shown.length ? `${shown.length} job${shown.length === 1 ? '' : 's'} from ${employers} employer${employers === 1 ? '' : 's'}` : 'No new jobs this time'}${leads.length ? ` · ${leads.length} to invite` : ''}</h1>
 <p style="margin:0;color:#6b6157;font-size:14px;">Anything you post goes on the board straight away. Its Instagram and Facebook post goes out within a few hours, one an hour.</p>`);
   text.push(`Dublin Coffee Jobs · ${date}`, '');
   const n = state.numbers;
@@ -2594,17 +2594,6 @@ async function sendScanEmail(state, env) {
     text.push(`Invite all ${leads.length}: ${base}/scan/invite-all?w=${state.week}&t=${state.allToken}`, '');
   }
 
-  const dms = state.dmLeads || [];
-  if (dms.length) {
-    html.push(h2(`Message on Instagram (${dms.length})`, 'Hiring, but no general email on their website. Copy the message, open their Instagram, and send it as a DM.'));
-    text.push('MESSAGE ON INSTAGRAM', '');
-    for (const d of dms) {
-      const msg = dmText(d, env);
-      html.push(card(`<strong>${esc(d.employer)}</strong> · ${esc(d.role)}${d.location ? ', ' + esc(d.location) : ''}<div style="background:#f5f1e9;color:#16130e;border-radius:8px;padding:10px 12px;margin:8px 0 10px;font-size:14px;line-height:1.5;user-select:all;-webkit-user-select:all;">${esc(msg)}</div>${btn(`https://instagram.com/${encodeURIComponent(d.handle)}`, 'Open @' + esc(d.handle), true)}`));
-      text.push(`${d.employer} — ${d.role}${d.location ? ', ' + d.location : ''}`, `Instagram: https://instagram.com/${d.handle}`, msg, '');
-    }
-  }
-
   const extras = [];
   if (state.addedEmployers.length) extras.push(`Added to the scan: ${state.addedEmployers.join(', ')}.`);
   extras.push(...state.notes);
@@ -2618,7 +2607,7 @@ async function sendScanEmail(state, env) {
   html.push(`<p style="margin-top:24px;color:#6b6157;font-size:12px;">Links work for 14 days. Nothing goes up unless you post it.</p></div></div>`);
   text.push('Links work for 14 days.');
 
-  const toReach = leads.length + dms.length;
+  const toReach = leads.length;
   const subject = shown.length || toReach
     ? `${shown.length} jobs from ${employers} employer${employers === 1 ? '' : 's'}${toReach ? `, ${toReach} to invite` : ''} — ${date}`
     : `Jobs scan — nothing new (${date})`;
@@ -2831,17 +2820,12 @@ function inviteFocuses() {
   ];
 }
 
-function cleanHandle(h) {
-  const m = String(h || '').trim().replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/^@/, '').split(/[/?#\s]/)[0];
-  return /^[a-z0-9._]{2,30}$/i.test(m) ? m.toLowerCase() : '';
-}
-
 function finishInviteNote(state) {
   const w = state.inviteWhy;
   if (!w) return;
   const list = (label, a) => a.length ? ` ${a.length} ${label} (${a.slice(0, 6).join(', ')}${a.length > 6 ? '…' : ''}).` : '';
   state.notes.push(`Invite search: found ${w.found} employer${w.found === 1 ? '' : 's'} hiring across ${inviteFocuses().length} searches.` +
-    list('already invited recently', w.recent) + list('had no email or Instagram we could use', w.email) +
+    list('already invited recently', w.recent) + list('had no general email we could use', w.email) +
     list('already on the board', w.board) + list('invited before', w.sent) + list('asked not to be contacted', w.optout) +
     (w.found === 0 ? ' The searches came back empty.' : ''));
 }
@@ -2876,7 +2860,7 @@ async function findInviteLeads(env, listings, state, step = 0, lastGo = true) {
 This search is about: ${focus.ask}.
 Find as many as you can, up to 12, of these employers that are hiring RIGHT NOW (ads or "we're hiring" posts from the last 3 weeks) for front-line roles: barista, café staff, supervisor or manager, baker, coffee roaster, roastery or production assistant, chef, waiting staff, bartender and similar.${seasonalOn() ? ' Temporary, seasonal and Christmas roles count too.' : ''} Favour independent businesses over big chains.
 You may use job sites such as Indeed, IrishJobs, Jobs.ie or LinkedIn, and the employer's own Instagram or Facebook posts, ONLY to see who is hiring and for what role. Do not copy anything else from them.
-For each one, find their GENERAL contact email published on their OWN website (e.g. info@, hello@, jobs@, careers@). Never use a named person's email address, and never guess an address. If there's no general email, give their official Instagram handle instead (only if you're sure it's theirs). Skip them if you can't find either.
+For each one, find their GENERAL contact email published on their OWN website (e.g. info@, hello@, jobs@, careers@). Never use a named person's email address, and never guess an address. If there's no general email on their own website, skip them.
 ${watch.length ? `Also check these, and include any that are hiring now: ${watch.join('; ')}.\n` : ''}Most of your answer should be employers not named anywhere in this message.
 Skip recruitment agencies and these employers: ${[...scanned, 'Pinecone Coffee', 'Boojum', 'Ground Coffee'].join('; ')}.
 Also skip these, which are already on our board or were contacted recently: ${[...boardNames, ...recent.map(r => r.name)].join('; ')}.
@@ -2905,7 +2889,6 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
   const items = [...manual, ...found.filter(it => it && !recentSet.has(norm(it.employer)) && !REMOVED_EMPLOYERS.test(String(it.employer || '')))];
 
   const ids = [], seen = new Set();
-  state.dmLeads = state.dmLeads || [];
   for (const it of items) {
     if (ids.length >= MAX_LEADS) break;
     const email = validInviteEmail(it && it.email);
@@ -2916,17 +2899,7 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
     const location = String(it.location || '').trim().slice(0, 60);
     let website = cleanUrl(it.website);
     if (website && BLOCKED_JOB_SITES.test(new URL(website).hostname)) website = '';
-    if (!email) {
-      // No general email: offer Ger a ready-made Instagram message instead (20/11/26).
-      const handle = cleanHandle(it.instagram);
-      if (!handle || seen.has('@' + handle) || state.dmLeads.some(d => d.handle === handle)) { if (!handle) why.email.push(employer); continue; }
-      seen.add('@' + handle);
-      if (await env.FDC_STORE.get(`invite:dm:${handle}`)) { why.sent.push(employer); continue; }
-      await env.FDC_STORE.put(`invite:dm:${handle}`, '1', { expirationTtl: 60 * 60 * 24 * 60 });
-      state.dmLeads.push({ employer, role, location, handle, website });
-      recent.push({ name: employer, at: Date.now() });
-      continue;
-    }
+    if (!email) { why.email.push(employer); continue; }   // Instagram messages dropped 03/12/26
     if (seen.has(email)) continue;
     seen.add(email);
     if (await isOptedOut(email, env)) { why.optout.push(employer); continue; }
@@ -2939,11 +2912,6 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
   }
   await env.FDC_STORE.put('invite:recent-employers', JSON.stringify(recent.slice(-300)));
   return ids;
-}
-
-// The Instagram message Ger can paste when an employer has no general email.
-function dmText(d, env) {
-  return `Hi ${d.employer} team! We spotted you're hiring${d.role ? ' a ' + d.role : ''}. We run Dublin Coffee Jobs (23k followers): listing is free for now, takes two minutes, and gets shared on our Instagram and Facebook. Post it here: ${env.SITE_URL || 'https://dublincoffeejobs.com'}/job-board.html`;
 }
 
 function inviteEmailText(lead, inv, env) {
@@ -3524,11 +3492,46 @@ async function handleEmployerSignup(request, env, origin) {
 // link once. It keeps checking every hour (GitHub can start the build 10 to 13
 // hours late). If there's still no video at 9pm (no new jobs, or the build
 // failed), it says so instead. 27/11/26.
-async function runWeeklyStoryEmail(env, now = new Date()) {
+// Wednesdays: post the "This week's jobs" video to the Instagram Story by itself
+// (03/12/26). An email only goes out if that fails, or there's no video.
+async function publishStory(videoUrl, date, env) {
+  if (!env.IG_USER_ID || !env.FB_PAGE_ACCESS_TOKEN) return { state: 'failed', why: 'Instagram is not set up' };
+  const api = 'https://graph.facebook.com/v19.0';
+  const token = env.FB_PAGE_ACCESS_TOKEN;
+  const post = (path, fields) => fetch(`${api}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ ...fields, access_token: token }).toString() });
+  const key = `story:container:${date}`;
+  let id = await env.FDC_STORE.get(key);
+  if (!id) {
+    const created = await (await post(`${env.IG_USER_ID}/media`, { media_type: 'STORIES', video_url: videoUrl })).json();
+    if (!created.id) return { state: 'retry', why: 'Instagram would not accept the video: ' + JSON.stringify(created).slice(0, 300) };
+    id = created.id;
+    await env.FDC_STORE.put(key, id, { expirationTtl: 60 * 60 * 20 });
+  }
+  let status = 'UNKNOWN';
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const j = await (await fetch(`${api}/${id}?fields=status_code&access_token=${token}`)).json();
+    status = j.status_code || status;
+    if (status === 'FINISHED' || status === 'ERROR' || status === 'EXPIRED') break;
+    await new Promise(r => setTimeout(r, env.STORY_WAIT_MS === undefined ? 10000 : Number(env.STORY_WAIT_MS)));
+  }
+  if (status === 'ERROR' || status === 'EXPIRED') {
+    await env.FDC_STORE.delete(key);
+    return { state: 'retry', why: `Instagram could not process the video (${status})` };
+  }
+  if (status !== 'FINISHED') return { state: 'retry', why: `Instagram was still processing the video (${status})` };
+  // Marked as done before publishing, so an unclear reply can never post it twice.
+  await env.FDC_STORE.put(`story:emailed:${date}`, '1', { expirationTtl: 60 * 60 * 24 * 8 });
+  const res = await post(`${env.IG_USER_ID}/media_publish`, { creation_id: id });
+  if (res.ok) return { state: 'posted' };
+  return { state: 'failed', why: 'Publishing failed: ' + (await res.text()).slice(0, 300) };
+}
+
+async function runWeeklyStory(env, now = new Date()) {
   if (!env.ALERT_EMAIL_TO) return;
   const t = dublinNow(now);
   if (t.weekday !== 'Wed' || t.hour < 8) return;
-  const flag = `story:emailed:${t.date}`;
+  const flag = `story:emailed:${t.date}`;   // set once this week's story is dealt with
   if (await env.FDC_STORE.get(flag)) return;
   const url = `https://dublincoffeejobs.com/stories/weekly-${t.date}.mp4`;
   let ready = false;
@@ -3536,16 +3539,27 @@ async function runWeeklyStoryEmail(env, now = new Date()) {
     const res = await fetch(url, { method: 'HEAD' });
     ready = res.ok && /video/i.test(res.headers.get('content-type') || '');
   } catch {}
+  let why = '';
+  if (ready) {
+    let out;
+    try { out = await publishStory(url, t.date, env); }
+    catch (e) { out = { state: 'retry', why: String(e).slice(0, 300) }; }
+    if (out.state === 'posted') { await env.FDC_STORE.put(flag, '1', { expirationTtl: 60 * 60 * 24 * 8 }); console.log('Weekly story posted'); return; }
+    console.error('Weekly story not posted:', out.why);
+    if (out.state === 'retry' && t.hour < 12) return;   // try again next hour
+    why = out.why;
+  }
   const [y, m, d] = t.date.split('-');
   if (ready) {
-    const text = `This week's jobs video is ready for your Instagram Story:\n${url}\n\n1. Open the link on your phone to download the video (iPhone: open the download, tap share, Save Video).\n2. Add it to your Story.\n3. Add a link sticker to dublincoffeejobs.com/job-board.html.\n\nThanks!\nDublin Coffee Jobs`;
+    const text = `The jobs video didn't post to your Instagram Story by itself, so here it is to add by hand:\n${url}\n\nReason: ${why}\n\n1. Open the link on your phone to download the video (iPhone: open the download, tap share, Save Video).\n2. Add it to your Story.\n3. Add a link sticker to dublincoffeejobs.com/job-board.html.\n\nThanks!\nDublin Coffee Jobs`;
     const html = `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.6;color:#16130E;max-width:520px">
 <p style="font-family:monospace;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#B8451E;margin:0 0 8px">Dublin Coffee Jobs · ${d}/${m}/${y.slice(2)}</p>
-<h2 style="margin:0 0 12px;font-size:24px">This week's jobs video is ready</h2>
+<h2 style="margin:0 0 12px;font-size:24px">The jobs video didn't post by itself</h2>
+<p>Here it is to add to your Story by hand.</p>
 <p><a href="${url}" style="display:inline-block;background:#B8451E;color:#fff;text-decoration:none;font-weight:bold;padding:12px 24px;border-radius:100px">Download the video</a></p>
 <ol style="padding-left:20px"><li>Tap Download on your phone. On iPhone, open the download, tap the share icon and choose Save Video.</li><li>Add it to your Story.</li><li>Add a link sticker to <strong>dublincoffeejobs.com/job-board.html</strong>.</li></ol>
-<p style="color:#6b6157;font-size:13px">It shows up to 6 of the jobs added in the last 7 days, coffee jobs first.</p></div>`;
-    await sendEmailHtml(env, env.ALERT_EMAIL_TO, "This week's jobs video is ready", text, html);
+<p style="color:#6b6157;font-size:13px">Reason it didn't post: ${why.replace(/[&<>]/g, ' ')}</p></div>`;
+    await sendEmailHtml(env, env.ALERT_EMAIL_TO, "Jobs video didn't post to your Story", text, html);
     await env.FDC_STORE.put(flag, '1', { expirationTtl: 60 * 60 * 24 * 8 });
   } else if (t.hour >= 21) {
     await sendEmailTo(env, env.ALERT_EMAIL_TO, "No jobs video this week", `There's no "This week's jobs" video today. Either no new jobs went up in the last 7 days, or the video didn't build. If there were new jobs, tell Claude and it'll check.\n\nThanks!\nDublin Coffee Jobs`);
