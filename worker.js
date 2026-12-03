@@ -181,7 +181,8 @@ export default {
       // 03/12/26: /apply reopened at Ger's request (applications go straight to the employer's email; the employer's address comes from the listing, not the browser).
       const paused = new Set(['/applicants', '/applicants/remove',
         '/upload/file', '/listings/edit', '/cv/full/start', '/cv/full/result']);
-      if (paused.has(path) || path.startsWith('/admin/')) {
+      // 03/12/26: /admin/ reopened for Ger (pin, edit, extend, restore): every admin route checks ADMIN_TOKEN itself.
+      if (paused.has(path)) {
         return new Response(JSON.stringify({error:'Temporarily unavailable for security maintenance'}), {
           status:503, headers:{'Content-Type':'application/json',
             'Cache-Control':'no-store','Access-Control-Allow-Origin':ALLOWED_ORIGIN}
