@@ -1019,7 +1019,7 @@ Brew method: ${method}. Problem: ${issue}`;
       // The 10-minute trigger only helps a scan that's under way; otherwise it
       // stops here, before reading anything (the free plan limits daily lists and saves).
       const t = dublinNow(new Date());
-      if (!isScanDay(t) || t.hour < SCAN_START_HOUR) return;
+      if (!isScanDay(t) || scanNotStarted(t)) return;
       const st = JSON.parse((await env.FDC_STORE.get('scan:state')) || 'null');
       if (st && st.week === t.date + (RERUN_DATES[t.date] || '') && st.phase === 'emailed') return;
       if (st && st.phase === 'ready' && t.hour < SCAN_EMAIL_HOUR) return;
@@ -1814,10 +1814,13 @@ const DEFAULT_SCAN_EMPLOYERS = [
   { name: 'Ponaire Coffee (Limerick)', type: 'Coffee business', url: '' },
   { name: 'McCabe\'s Coffee', type: 'Coffee business', url: '' },
 ];
-const SCAN_START_HOUR = 1;
+// 03/12/26: the scan now starts at 08:15 (was 01:00). Google's free AI allowance seems to reset at about 08:00 Irish
+// time, so an overnight scan ran on the end of the day before's allowance and came up short after any extra scan.
+const SCAN_START_HOUR = 8, SCAN_START_MINUTE = 15;
+const scanNotStarted = t => t.hour < SCAN_START_HOUR || (t.hour === SCAN_START_HOUR && t.minute < SCAN_START_MINUTE);
 // One-off extra scan days on top of every Monday (YYYY-MM-DD, Dublin time).
 const EXTRA_SCAN_DATES = ['2026-11-03', '2026-11-04', '2026-11-14', '2026-11-18'];   // 14/11 bonus run; 18/11 rerun after the invite search fix
-// Regular scan days (Dublin time): scans overnight, email lands around 8am Tue & Fri.
+// Regular scan days (Dublin time): scan starts at 08:15 and the email follows when it is ready.
 const SCAN_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];   // every weekday from 23/11/26 (was Tue + Fri)
 const SCAN_EMAIL_HOUR = 8;
 const RERUN_DATES = { '2026-11-24': '-2', '2026-11-25': '-2', '2026-11-27': '-2', '2026-11-30': '-2', '2026-12-02': '-2' };   // 24/11: fresh scan on Gemini; 25/11: rerun after the Gemini model fix, Ger asked; 27/11: rerun after Ger topped up the Gemini credit; 30/11: rerun after Ger switched to a new Gemini key; 02/12: rerun to try the hiring-system and Indeed searches, Ger asked
@@ -1826,10 +1829,10 @@ const BLOCKED_JOB_SITES = /(^|\.)(indeed\.|linkedin\.|jobs\.ie|irishjobs\.ie|job
 
 function dublinNow(now = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Dublin', weekday: 'short', hour: '2-digit', hourCycle: 'h23',
+    timeZone: 'Europe/Dublin', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(now).map(p => [p.type, p.value]));
-  return { weekday: parts.weekday, hour: parseInt(parts.hour, 10), date: `${parts.year}-${parts.month}-${parts.day}` };
+  return { weekday: parts.weekday, hour: parseInt(parts.hour, 10), minute: parseInt(parts.minute, 10), date: `${parts.year}-${parts.month}-${parts.day}` };
 }
 
 function randomToken() {
@@ -1878,7 +1881,7 @@ async function getScanEmployers(env) {
 async function runJobScan(env, listings, now = new Date()) {
   if (!env.ANTHROPIC_API_KEY || !env.ALERT_EMAIL_TO) return;
   const t = dublinNow(now);
-  if (!isScanDay(t) || t.hour < SCAN_START_HOUR) return;
+  if (!isScanDay(t) || scanNotStarted(t)) return;
 
   const stateRaw = await env.FDC_STORE.get('scan:state');
   let state = stateRaw ? JSON.parse(stateRaw) : null;
