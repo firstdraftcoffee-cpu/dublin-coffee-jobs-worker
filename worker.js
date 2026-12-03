@@ -1016,6 +1016,12 @@ Brew method: ${method}. Problem: ${issue}`;
   },
 
   async scheduled(event, env, ctx) {
+    // Daily self-test (07:00) and scan check (11:00). Emails Ger only when something is wrong.
+    if (event && event.cron === '0 * * * *') {
+      const th = dublinNow(new Date());
+      if (th.hour === 7) ctx.waitUntil(healthCheck(env, ctx, this.fetch.bind(this)).catch(e => console.error('Health check error:', String(e))));
+      if (th.hour === 11 && isScanDay(th)) ctx.waitUntil(scanHealthCheck(env, th).catch(e => console.error('Scan check error:', String(e))));
+    }
     if (event && event.cron && event.cron !== '0 * * * *') {
       // The 10-minute trigger only helps a scan that's under way; otherwise it
       // stops here, before reading anything (the free plan limits daily lists and saves).
@@ -3571,4 +3577,47 @@ async function alertDeadInvite(id, t, env) {
   try { const st = JSON.parse((await env.FDC_STORE.get(`invite:stop:${id}`)) || 'null'); if (st && st.token === t) who = st.email; } catch {}
   await sendEmailTo(env, env.ALERT_EMAIL_TO, 'An employer tried an old invite link',
     `Someone opened a Dublin Coffee Jobs invite link that no longer works${who ? ` (sent to ${who})` : ''}.\n\nThey were shown a page pointing them to dublincoffeejobs.com to post for free. ${who ? 'You may want to drop them a line.' : ''}\n\nThanks!\nDublin Coffee Jobs`);
+}
+
+
+// ---- Health checks (03/12/26) ----
+// Calls the worker's own routes with deliberately incomplete requests. A healthy
+// route answers 4xx (bad input) and writes nothing; a paused or broken one
+// answers 503/500. Any failure emails Ger.
+async function healthCheck(env, ctx, workerFetch) {
+  const base = 'https://health.internal';
+  const tests = [
+    ['Job list', 'GET', '/listings', null, r => r.status === 200],
+    ['Apply', 'POST', '/apply', {}, r => r.status === 400],
+    ['Applicants', 'GET', '/applicants?listingId=healthcheck&email=x%40x.com', null, r => r.status === 404],
+    ['Listing edit', 'GET', '/listings/edit?listingId=healthcheck&email=x%40x.com', null, r => r.status < 500 && r.status !== 503],
+    ['Applicant remove', 'POST', '/applicants/remove', {}, r => r.status < 500 && r.status !== 503],
+    ['CV upload', 'POST', '/upload/file', null, r => r.status === 400],
+    ['Full CV review', 'POST', '/cv/full/start', {}, r => r.status === 400],
+    ['Admin (pin, edit, restore)', 'GET', '/admin/listings?token=healthcheck', null, r => r.status === 401 || r.status === 403],
+    ['Admin edit', 'POST', '/admin/listing', {}, r => r.status === 401 || r.status === 403],
+  ];
+  const failed = [];
+  for (const [name, method, path, body, ok] of tests) {
+    try {
+      const init = { method, headers: { 'Content-Type': 'application/json', 'Origin': env.SITE_URL || '' } };
+      if (body !== null) init.body = JSON.stringify(body);
+      const res = await workerFetch(new Request(base + path, init), env, ctx);
+      if (!ok(res)) failed.push(`${name}: answered ${res.status}`);
+    } catch (e) {
+      failed.push(`${name}: crashed (${String(e).slice(0, 80)})`);
+    }
+  }
+  if (failed.length) {
+    await sendEmailTo(env, env.ALERT_EMAIL_TO, 'Dublin Coffee Jobs: something is not working',
+      `The daily check found a problem:\n\n${failed.join('\n')}\n\nTell Claude and it will look at it.\n\nThanks!\nDublin Coffee Jobs`);
+  }
+}
+
+async function scanHealthCheck(env, t) {
+  const st = JSON.parse((await env.FDC_STORE.get('scan:state')) || 'null');
+  const want = t.date + (RERUN_DATES[t.date] || '');
+  if (st && st.week === want && st.phase === 'emailed') return;
+  await sendEmailTo(env, env.ALERT_EMAIL_TO, "Dublin Coffee Jobs: today's scan email hasn't gone out",
+    `It's after 11:00 and today's scan email hasn't been sent yet (it's at: ${st ? st.phase : 'not started'}).\n\nTell Claude and it will look at it.\n\nThanks!\nDublin Coffee Jobs`);
 }
