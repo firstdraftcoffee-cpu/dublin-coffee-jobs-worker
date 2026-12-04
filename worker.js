@@ -2015,7 +2015,8 @@ async function runJobScan(env, listings, now = new Date()) {
   if (!state || state.week !== runKey) {
     // Keep last run's state for 14 days so its "Post all" / "Invite all" links still work.
     if (state) await env.FDC_STORE.put(`scan:state:${state.week}`, JSON.stringify(state), { expirationTtl: 60 * 60 * 24 * 14 });
-    state = { week: runKey, phase: 'scan', cursor: 0, drafts: [], allToken: randomToken(), notes: [], addedEmployers: [], leads: [] };
+    const carried = (state && state.skipped) || [];   // 04/12/26: pages the last scan couldn't read go first this time
+    state = { week: runKey, phase: 'scan', cursor: 0, drafts: [], allToken: randomToken(), notes: [], addedEmployers: [], leads: [], priority: carried, skipped: [] };
   }
   const save = () => env.FDC_STORE.put('scan:state', JSON.stringify(state), { expirationTtl: 60 * 60 * 24 * 14 });
   // One step at a time: the hourly and 10-minute triggers must never work on the same step.
@@ -2027,14 +2028,20 @@ async function runJobScan(env, listings, now = new Date()) {
     // Only employers with a careers link need scanning (the rest are found by
     // discovery or invites). Spread them over ~5 hourly runs so it's done well
     // before 8am, never more than 12 per run (Worker limits).
-    const employers = (await getScanEmployers(env)).filter(e => e.url);
+    const allEmployers = (await getScanEmployers(env)).filter(e => e.url);
+    // 04/12/26: pages skipped last time are read first; after the main pass, anything skipped
+    // this time (a short Google limit, not the daily one) gets one more go before the scan moves on.
+    const prio = new Set(state.priority || []);
+    const employers = state.retryList
+      ? allEmployers.filter(e => state.retryList.includes(e.name))
+      : [...allEmployers.filter(e => prio.has(e.name)), ...allEmployers.filter(e => !prio.has(e.name))];
     const batch = Math.min(12, Math.max(4, Math.ceil(employers.length / 5)));
     const slice = employers.slice(state.cursor, state.cursor + batch);
     for (const emp of slice) {
       if (!emp.url) continue;
       // 30/11/26: once Google's free daily limit is hit, stop reading pages for this run
       // (every further page would fail too and waste calls). They are read in the next scan.
-      if (state.quotaHit) { state.quotaSkipped = (state.quotaSkipped || 0) + 1; continue; }
+      if (state.quotaUntil && Date.now() < state.quotaUntil) { state.quotaSkipped = (state.quotaSkipped || 0) + 1; (state.skipped = state.skipped || []).push(emp.name); continue; }
       try {
         const roles = await scanEmployer(emp, env);
         if (!roles.length && emp._thinPage) state.notes.push(`${emp.name}: their careers page shows no readable job list (it probably loads in after the page opens).`);
@@ -2044,14 +2051,16 @@ async function runJobScan(env, listings, now = new Date()) {
         }
       } catch (e) {
         console.error('Job scan failed for', emp.name, String(e));
-        if (/\b429\b|quota/i.test(String(e && e.message || e))) { state.quotaHit = true; state.quotaSkipped = (state.quotaSkipped || 0) + 1; }
+        if (/\b429\b|quota/i.test(String(e && e.message || e))) { state.quotaUntil = Date.now() + 12 * 60e3; state.quotaSkipped = (state.quotaSkipped || 0) + 1; (state.skipped = state.skipped || []).push(emp.name); }
         else state.notes.push(`Couldn't read ${emp.name}'s careers page this week.`);
       }
     }
     state.cursor += batch;
-    if (state.cursor >= employers.length) {
+    if (state.cursor >= employers.length && !state.retryList && state.skipped && state.skipped.length && state.skipped.length < allEmployers.length) {
+      state.retryList = [...new Set(state.skipped)]; state.skipped = []; state.cursor = 0; state.quotaSkipped = 0; state.quotaUntil = 0;
+    } else if (state.cursor >= employers.length) {
       state.phase = 'discover';
-      if (state.quotaSkipped) state.notes.push(`Google's free AI limit ran out part-way, so ${state.quotaSkipped} careers page${state.quotaSkipped === 1 ? '' : 's'} weren't checked this time. They'll be read in the next scan.`);
+      if (state.quotaSkipped) state.notes.push(`Google's free AI limit ran out part-way, so ${state.quotaSkipped} careers page${state.quotaSkipped === 1 ? '' : 's'} weren't checked this time. They go first in the next scan.`);
     }
     await done();
     return;
@@ -2433,6 +2442,7 @@ Now give your answer. Reply with ONLY a JSON array as described above, no other 
 // hospitality roles. No AI step, just Tavily plus the feeds the scan already reads.
 const HIRING_SYSTEM_SITES = ['apply.workable.com', 'recruitee.com', 'teamtailor.com', 'bamboohr.com', 'jobs.personio.com', 'jobs.personio.de', 'smartrecruiters.com'];
 const HIRING_TERMS = ['barista', 'café assistant', 'bakery', 'chef de partie', 'front of house', 'kitchen porter', 'coffee roaster', 'waiter waitress', 'commis chef', 'bar staff'];
+const ABROAD_PLACE = /\b(australia|queensland|new south wales|nsw|victoria|melbourne|sydney|brisbane|perth|new zealand|auckland|usa|united states|california|new york|texas|canada|toronto|england|london|scotland|wales|northern ireland|belfast|uk)\b/i;
 const IRISH_PLACE = /\b(ireland|dublin|cork|galway|limerick|waterford|kilkenny|wicklow|kildare|meath|louth|kerry|clare|mayo|sligo|donegal|wexford|carlow|laois|offaly|westmeath|tipperary|cavan|monaghan|leitrim|roscommon|longford|bray|swords|howth|malahide|dun laoghaire|dún laoghaire|drogheda|dundalk|navan|athlone)\b/i;
 const CAFE_ROLE = /(barista|caf[eé]|coffee|baker|bakery|pastry|chef|cook|kitchen|porter|waiter|waitress|server|front of house|host|bar staff|bartender|commis|catering|restaurant|hospitality)/i;
 
@@ -3028,6 +3038,9 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
     let website = cleanUrl(it.website);
     if (website && BLOCKED_JOB_SITES.test(new URL(website).hostname)) website = '';
     if (!email) { why.email.push(employer); continue; }   // Instagram messages dropped 03/12/26
+    // 04/12/26: only Irish employers (Ger spotted Gun Cotton Coffee, Queensland, in the invites): the place must read as Irish, or the email/website must be .ie
+    const fromIreland = IRISH_PLACE.test(location) || /\.ie$/i.test(email.split('@')[1] || '') || (website && /\.ie$/i.test(new URL(website).hostname));
+    if (ABROAD_PLACE.test(`${location} ${employer}`) || /\.(au|nz|uk|us|ca)$/i.test(email.split('@')[1] || '') || !fromIreland) continue;
     if (seen.has(email)) continue;
     seen.add(email);
     if (await isOptedOut(email, env)) { why.optout.push(employer); continue; }
