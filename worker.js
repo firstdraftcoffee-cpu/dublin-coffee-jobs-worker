@@ -1898,7 +1898,8 @@ async function runJobScan(env, listings, now = new Date()) {
   if (!state || state.week !== runKey) {
     // Keep last run's state for 14 days so its "Post all" / "Invite all" links still work.
     if (state) await env.FDC_STORE.put(`scan:state:${state.week}`, JSON.stringify(state), { expirationTtl: 60 * 60 * 24 * 14 });
-    state = { week: runKey, phase: 'scan', cursor: 0, drafts: [], allToken: randomToken(), notes: [], addedEmployers: [], leads: [] };
+    const carried = (state && state.skipped) || [];   // 04/12/26: pages the last scan couldn't read go first this time
+    state = { week: runKey, phase: 'scan', cursor: 0, drafts: [], allToken: randomToken(), notes: [], addedEmployers: [], leads: [], priority: carried, skipped: [] };
   }
   const save = () => env.FDC_STORE.put('scan:state', JSON.stringify(state), { expirationTtl: 60 * 60 * 24 * 14 });
   // One step at a time: the hourly and 10-minute triggers must never work on the same step.
@@ -1910,14 +1911,20 @@ async function runJobScan(env, listings, now = new Date()) {
     // Only employers with a careers link need scanning (the rest are found by
     // discovery or invites). Spread them over ~5 hourly runs so it's done well
     // before 8am, never more than 12 per run (Worker limits).
-    const employers = (await getScanEmployers(env)).filter(e => e.url);
+    const allEmployers = (await getScanEmployers(env)).filter(e => e.url);
+    // 04/12/26: pages skipped last time are read first; after the main pass, anything skipped
+    // this time (a short Google limit, not the daily one) gets one more go before the scan moves on.
+    const prio = new Set(state.priority || []);
+    const employers = state.retryList
+      ? allEmployers.filter(e => state.retryList.includes(e.name))
+      : [...allEmployers.filter(e => prio.has(e.name)), ...allEmployers.filter(e => !prio.has(e.name))];
     const batch = Math.min(12, Math.max(4, Math.ceil(employers.length / 5)));
     const slice = employers.slice(state.cursor, state.cursor + batch);
     for (const emp of slice) {
       if (!emp.url) continue;
       // 30/11/26: once Google's free daily limit is hit, stop reading pages for this run
       // (every further page would fail too and waste calls). They are read in the next scan.
-      if (state.quotaHit) { state.quotaSkipped = (state.quotaSkipped || 0) + 1; continue; }
+      if (state.quotaUntil && Date.now() < state.quotaUntil) { state.quotaSkipped = (state.quotaSkipped || 0) + 1; (state.skipped = state.skipped || []).push(emp.name); continue; }
       try {
         const roles = await scanEmployer(emp, env);
         if (!roles.length && emp._thinPage) state.notes.push(`${emp.name}: their careers page shows no readable job list (it probably loads in after the page opens).`);
@@ -1927,14 +1934,16 @@ async function runJobScan(env, listings, now = new Date()) {
         }
       } catch (e) {
         console.error('Job scan failed for', emp.name, String(e));
-        if (/\b429\b|quota/i.test(String(e && e.message || e))) { state.quotaHit = true; state.quotaSkipped = (state.quotaSkipped || 0) + 1; }
+        if (/\b429\b|quota/i.test(String(e && e.message || e))) { state.quotaUntil = Date.now() + 12 * 60e3; state.quotaSkipped = (state.quotaSkipped || 0) + 1; (state.skipped = state.skipped || []).push(emp.name); }
         else state.notes.push(`Couldn't read ${emp.name}'s careers page this week.`);
       }
     }
     state.cursor += batch;
-    if (state.cursor >= employers.length) {
+    if (state.cursor >= employers.length && !state.retryList && state.skipped && state.skipped.length && state.skipped.length < allEmployers.length) {
+      state.retryList = [...new Set(state.skipped)]; state.skipped = []; state.cursor = 0; state.quotaSkipped = 0; state.quotaUntil = 0;
+    } else if (state.cursor >= employers.length) {
       state.phase = 'discover';
-      if (state.quotaSkipped) state.notes.push(`Google's free AI limit ran out part-way, so ${state.quotaSkipped} careers page${state.quotaSkipped === 1 ? '' : 's'} weren't checked this time. They'll be read in the next scan.`);
+      if (state.quotaSkipped) state.notes.push(`Google's free AI limit ran out part-way, so ${state.quotaSkipped} careers page${state.quotaSkipped === 1 ? '' : 's'} weren't checked this time. They go first in the next scan.`);
     }
     await done();
     return;
