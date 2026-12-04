@@ -992,6 +992,7 @@ Brew method: ${method}. Problem: ${issue}`;
         const st = JSON.parse((await env.FDC_STORE.get('gindex:state')) || '{}');
         return jsonResponse({
           keyAdded: !!env.GOOGLE_INDEXING_KEY,
+          keyProblem: env.GOOGLE_INDEXING_KEY ? readGoogleKey(env.GOOGLE_INDEXING_KEY).problem || null : null,
           jobsToldToGoogle: Object.keys(st.sent || {}).length,
           lastSentAt: st.lastSentAt || null,
           lastError: st.lastError || null,
@@ -1371,10 +1372,29 @@ function hasJobPage(r) {
     && String(d.title || '').trim() && String(d.desc || '').trim());
 }
 
+// Reads the saved key. If it's wrong, says what looks wrong without ever
+// repeating any of it (the answer is shown on /indexing/status).
+function readGoogleKey(value) {
+  if (!value) return { problem: 'no key saved' };
+  let key = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    try { key = JSON.parse(text); } catch (e) {
+      let why = 'some of the text is missing or changed';
+      if (text.startsWith('-----BEGIN')) why = 'only the private key part was pasted';
+      else if (text.length < 200) why = 'only a few characters were saved, not the file contents';
+      else if (!text.startsWith('{')) why = 'the start of the file is missing';
+      else if (!text.endsWith('}')) why = 'the end of the file is missing';
+      return { problem: `the saved Google key is not the whole JSON file (${why})` };
+    }
+  }
+  if (!key || !key.client_email || !key.private_key) return { problem: 'the saved Google key is not a service account key' };
+  return { key };
+}
+
 async function googleToken(env) {
-  let key;
-  try { key = JSON.parse(env.GOOGLE_INDEXING_KEY); } catch (e) { throw new Error('the saved Google key is not the whole JSON file'); }
-  if (!key.client_email || !key.private_key) throw new Error('the saved Google key is not a service account key');
+  const { key, problem } = readGoogleKey(env.GOOGLE_INDEXING_KEY);
+  if (problem) throw new Error(problem);
   const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const part = obj => b64(new TextEncoder().encode(JSON.stringify(obj)));
   const now = Math.floor(Date.now() / 1000);
