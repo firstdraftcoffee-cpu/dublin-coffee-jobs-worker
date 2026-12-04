@@ -1380,6 +1380,14 @@ function readGoogleKey(value) {
   if (typeof value === 'string') {
     const text = value.trim();
     try { key = JSON.parse(text); } catch (e) {
+      // A paste that lost the start or end of the file still works if the two
+      // parts Google needs are there complete (04/12/26: the end was cut off).
+      const field = name => {
+        const m = text.match(new RegExp(`"${name}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`));
+        try { return m ? JSON.parse(m[1]) : ''; } catch (err) { return ''; }
+      };
+      const found = { client_email: field('client_email'), private_key: field('private_key') };
+      if (found.client_email.endsWith('.gserviceaccount.com') && found.private_key.includes('END PRIVATE KEY')) return { key: found };
       let why = 'some of the text is missing or changed';
       if (text.startsWith('-----BEGIN')) why = 'only the private key part was pasted';
       else if (text.length < 200) why = 'only a few characters were saved, not the file contents';
