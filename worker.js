@@ -987,6 +987,17 @@ Brew method: ${method}. Problem: ${issue}`;
         return jsonResponse({ removed: true }, 200, ALLOWED_ORIGIN);
       }
 
+      // Shows whether the Google job notices are working. No keys or personal details.
+      if (path === '/indexing/status' && request.method === 'GET') {
+        const st = JSON.parse((await env.FDC_STORE.get('gindex:state')) || '{}');
+        return jsonResponse({
+          keyAdded: !!env.GOOGLE_INDEXING_KEY,
+          jobsToldToGoogle: Object.keys(st.sent || {}).length,
+          lastSentAt: st.lastSentAt || null,
+          lastError: st.lastError || null,
+        }, 200, ALLOWED_ORIGIN);
+      }
+
       if (path === '/upload/file' && request.method === 'POST') {
         const contentType = request.headers.get('content-type') || 'application/octet-stream';
         const allowedTypes = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
@@ -1022,10 +1033,20 @@ Brew method: ${method}. Problem: ${issue}`;
       // The 10-minute trigger only helps a scan that's under way; otherwise it
       // stops here, before reading anything (the free plan limits daily lists and saves).
       const t = dublinNow(new Date());
-      if (!isScanDay(t) || scanNotStarted(t)) return;
-      const st = JSON.parse((await env.FDC_STORE.get('scan:state')) || 'null');
-      if (st && st.week === t.date + (RERUN_DATES[t.date] || '') && st.phase === 'emailed') return;
-      if (st && st.phase === 'ready' && t.hour < SCAN_EMAIL_HOUR) return;
+      let scanIdle = !isScanDay(t) || scanNotStarted(t);
+      if (!scanIdle) {
+        const st = JSON.parse((await env.FDC_STORE.get('scan:state')) || 'null');
+        scanIdle = !!st && ((st.week === t.date + (RERUN_DATES[t.date] || '') && st.phase === 'emailed')
+          || (st.phase === 'ready' && t.hour < SCAN_EMAIL_HOUR));
+      }
+      if (scanIdle) {
+        // Once an hour (at :35), while no scan needs the time, tell Google
+        // which job pages have opened, changed or closed (04/12/26).
+        if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() === 35) {
+          await syncGoogleIndex(env).catch(e => console.error('Google index sync error:', String(e)));
+        }
+        return;
+      }
     }
     const alertList = await env.FDC_STORE.list({ prefix: 'alert:' });
     const listingList = await env.FDC_STORE.list({ prefix: 'listing:' });
@@ -1334,6 +1355,102 @@ function jobSlug(d) {
 function jobUrl(env, record) {
   const slug = jobSlug(record.data || {});
   return `${env.SITE_URL}/jobs/${slug ? slug + '-' : ''}${record.id}`;
+}
+
+// Google's Indexing API: tells Google a job page has opened, changed or
+// closed, instead of waiting for its next visit (04/12/26). Only single jobs
+// with a description carry Google's job data (see functions/jobs/[slug].js on
+// the site), so round-ups are never sent. Does nothing until the
+// GOOGLE_INDEXING_KEY secret (the service account's JSON key file) is added.
+const GINDEX_PER_RUN = 10;   // keeps well inside Cloudflare's and Google's limits
+
+function hasJobPage(r) {
+  const d = (r && r.data) || {};
+  return !!(r && r.kind === 'job' && r.status === 'published' && !r.flagged && !r.roundup
+    && (!r.expiresAt || r.expiresAt > Date.now())
+    && String(d.title || '').trim() && String(d.desc || '').trim());
+}
+
+async function googleToken(env) {
+  let key;
+  try { key = JSON.parse(env.GOOGLE_INDEXING_KEY); } catch (e) { throw new Error('the saved Google key is not the whole JSON file'); }
+  if (!key.client_email || !key.private_key) throw new Error('the saved Google key is not a service account key');
+  const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const part = obj => b64(new TextEncoder().encode(JSON.stringify(obj)));
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({
+    iss: key.client_email, scope: 'https://www.googleapis.com/auth/indexing',
+    aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+  })}`;
+  const der = Uint8Array.from(atob(key.private_key.replace(/-----[^-]+-----|\s/g, '')), c => c.charCodeAt(0));
+  const signer = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer, new TextEncoder().encode(unsigned));
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${unsigned}.${b64(sig)}` }).toString(),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out.access_token) throw new Error(`Google sign-in refused (${res.status} ${out.error_description || out.error || ''})`);
+  return out.access_token;
+}
+
+async function syncGoogleIndex(env) {
+  if (!env.GOOGLE_INDEXING_KEY) return;
+  const state = JSON.parse((await env.FDC_STORE.get('gindex:state')) || '{}');
+  const sent = state.sent || {};
+  const open = new Map();
+  const list = await env.FDC_STORE.list({ prefix: 'listing:' });
+  for (const k of list.keys) {
+    const raw = await env.FDC_STORE.get(k.name);
+    if (!raw) continue;
+    const r = JSON.parse(raw);
+    if (hasJobPage(r)) open.set(r.id, r);
+  }
+
+  const todo = [];
+  // Closed first: a filled job showing on Google is worse than a slow new one.
+  for (const id of Object.keys(sent)) {
+    if (open.has(id)) continue;
+    const raw = await env.FDC_STORE.get(`listing:${id}`);   // double-check: the list can lag behind
+    if (raw && hasJobPage(JSON.parse(raw))) continue;
+    todo.push({ id, url: sent[id].url, type: 'URL_DELETED' });
+  }
+  for (const [id, r] of open) {
+    const url = jobUrl(env, r);
+    const sig = await hashText(JSON.stringify(r.data));
+    if (sent[id] && sent[id].url === url && sent[id].sig === sig) continue;
+    todo.push({ id, url, sig, type: 'URL_UPDATED' });
+  }
+
+  let error = '';
+  let done = 0;
+  if (todo.length) {
+    try {
+      const token = await googleToken(env);
+      for (const job of todo.slice(0, GINDEX_PER_RUN)) {
+        const res = await fetch('https://indexing.googleapis.com/v3/urlNotifications:publish', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ url: job.url, type: job.type }),
+        });
+        if (!res.ok) {
+          const out = await res.json().catch(() => ({}));
+          throw new Error(`Google refused a notice (${res.status} ${(out.error && out.error.message) || ''})`);
+        }
+        if (job.type === 'URL_DELETED') delete sent[job.id]; else sent[job.id] = { url: job.url, sig: job.sig };
+        done++;
+      }
+    } catch (e) {
+      error = String((e && e.message) || e).replace(/[^\s"']+@[^\s"']+/g, '[address]').slice(0, 200);
+      console.error('Google index sync:', error);
+    }
+  } else {
+    error = state.lastError || '';
+  }
+
+  // Only saves when something changed (the free plan limits daily saves).
+  if (done || error !== (state.lastError || '')) {
+    await env.FDC_STORE.put('gindex:state', JSON.stringify({ sent, lastSentAt: done ? Date.now() : state.lastSentAt, lastError: error }));
+  }
 }
 
 // One wording for every listing type, used by both the automatic
@@ -3620,6 +3737,10 @@ async function healthCheck(env, ctx, workerFetch) {
     } catch (e) {
       failed.push(`${name}: crashed (${String(e).slice(0, 80)})`);
     }
+  }
+  if (env.GOOGLE_INDEXING_KEY) {
+    const g = JSON.parse((await env.FDC_STORE.get('gindex:state')) || '{}');
+    if (g.lastError) failed.push(`Telling Google about jobs: ${g.lastError}`);
   }
   if (failed.length) {
     await sendEmailTo(env, env.ALERT_EMAIL_TO, 'Dublin Coffee Jobs: something is not working',
