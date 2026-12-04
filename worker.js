@@ -2325,6 +2325,7 @@ Now give your answer. Reply with ONLY a JSON array as described above, no other 
 // hospitality roles. No AI step, just Tavily plus the feeds the scan already reads.
 const HIRING_SYSTEM_SITES = ['apply.workable.com', 'recruitee.com', 'teamtailor.com', 'bamboohr.com', 'jobs.personio.com', 'jobs.personio.de', 'smartrecruiters.com'];
 const HIRING_TERMS = ['barista', 'café assistant', 'bakery', 'chef de partie', 'front of house', 'kitchen porter', 'coffee roaster', 'waiter waitress', 'commis chef', 'bar staff'];
+const ABROAD_PLACE = /\b(australia|queensland|new south wales|nsw|victoria|melbourne|sydney|brisbane|perth|new zealand|auckland|usa|united states|california|new york|texas|canada|toronto|england|london|scotland|wales|northern ireland|belfast|uk)\b/i;
 const IRISH_PLACE = /\b(ireland|dublin|cork|galway|limerick|waterford|kilkenny|wicklow|kildare|meath|louth|kerry|clare|mayo|sligo|donegal|wexford|carlow|laois|offaly|westmeath|tipperary|cavan|monaghan|leitrim|roscommon|longford|bray|swords|howth|malahide|dun laoghaire|dún laoghaire|drogheda|dundalk|navan|athlone)\b/i;
 const CAFE_ROLE = /(barista|caf[eé]|coffee|baker|bakery|pastry|chef|cook|kitchen|porter|waiter|waitress|server|front of house|host|bar staff|bartender|commis|catering|restaurant|hospitality)/i;
 
@@ -2920,6 +2921,9 @@ Reply with ONLY a JSON array, no other text: [{"employer": "...", "role": "job t
     let website = cleanUrl(it.website);
     if (website && BLOCKED_JOB_SITES.test(new URL(website).hostname)) website = '';
     if (!email) { why.email.push(employer); continue; }   // Instagram messages dropped 03/12/26
+    // 04/12/26: only Irish employers (Ger spotted Gun Cotton Coffee, Queensland, in the invites): the place must read as Irish, or the email/website must be .ie
+    const fromIreland = IRISH_PLACE.test(location) || /\.ie$/i.test(email.split('@')[1] || '') || (website && /\.ie$/i.test(new URL(website).hostname));
+    if (ABROAD_PLACE.test(`${location} ${employer}`) || /\.(au|nz|uk|us|ca)$/i.test(email.split('@')[1] || '') || !fromIreland) continue;
     if (seen.has(email)) continue;
     seen.add(email);
     if (await isOptedOut(email, env)) { why.optout.push(employer); continue; }
