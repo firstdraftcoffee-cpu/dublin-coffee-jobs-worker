@@ -1325,6 +1325,17 @@ function contactRevealText(d) {
   return `Here are the contact details for this available staff member:\n\nRole: ${d.role || 'Barista'}\nArea: ${d.area || ''}\n${d.rate ? 'Min. rate: ' + d.rate + '\n' : ''}\nEmail: ${d.email || 'not provided'}\n${d.whatsapp ? 'WhatsApp: ' + d.whatsapp + '\n' : ''}\nReach out directly — this is between you and them from here.`;
 }
 
+// Each job has its own page on the site. jobSlug must match functions/_jobs.js in the site repo.
+function jobSlug(d) {
+  return [d && d.title, d && d.venue, d && d.location].filter(Boolean).join(' ')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70).replace(/-+$/, '');
+}
+function jobUrl(env, record) {
+  const slug = jobSlug(record.data || {});
+  return `${env.SITE_URL}/jobs/${slug ? slug + '-' : ''}${record.id}`;
+}
+
 // One wording for every listing type, used by both the automatic
 // Facebook Page / Instagram post.
 // Every job post also tells employers they can post for free (20/11/26).
@@ -1336,11 +1347,11 @@ function listingCaption(record, env) {
   const d = record.data || {};
   const join = (...parts) => parts.filter(p => p && String(p).trim()).join(' · ');
   if (record.kind === 'job' && record.roundup) {
-    const url = `${env.SITE_URL}/job-board.html?id=${record.id}`;
+    const url = jobUrl(env, record);
     return { url, title: d.title, text: `Now hiring: ${d.venue}\n${d.roundupLine || ''}\n\nSee the roles: ${url}${hiringLine(env)}` };
   }
   if (record.kind === 'job') {
-    const url = `${env.SITE_URL}/job-board.html?id=${record.id}`;
+    const url = jobUrl(env, record);
     return { url, title: d.title, text: `New job: ${d.title} at ${d.venue}\n${join(d.location, d.salary, d.type)}\n\nApply: ${url}${hiringLine(env)}` };
   }
   const url = `${env.SITE_URL}/shift-cover.html?id=${record.id}`;
@@ -1357,7 +1368,7 @@ async function sendListingConfirmation(record, env) {
   const isJob = record.kind === 'job';
   const isAvailable = record.kind === 'shift_available';
   const url = isJob
-    ? `${env.SITE_URL}/job-board.html?id=${record.id}`
+    ? jobUrl(env, record)
     : `${env.SITE_URL}/shift-cover.html?id=${record.id}`;
   const title = isJob ? d.title : (isAvailable ? `${d.role} — available for shifts` : `${d.role} — shift cover needed`);
   const subject = `Your listing is live: ${title}`;
@@ -2710,7 +2721,7 @@ async function handleScanRoute(path, request, url, env, ctx) {
     const d = await loadDraft(form.get('id'), form.get('t'));
     if (!d) return gone();
     const rec = await publishDraft(d, env, ctx);
-    return scanPage('Posted', esc => `<h1>Posted ✓</h1><p><strong>${esc(d.title)}</strong> at ${esc(d.employer)} is live on the board. Its Instagram and Facebook post goes out within the hour.</p><p><a href="${site}/job-board.html?id=${esc(rec.id)}">See it on the board</a></p>`);
+    return scanPage('Posted', esc => `<h1>Posted ✓</h1><p><strong>${esc(d.title)}</strong> at ${esc(d.employer)} is live on the board. Its Instagram and Facebook post goes out within the hour.</p><p><a href="${site}/jobs/${esc(rec.id)}">See it on the board</a></p>`);
   }
   const loadRoundup = async (id, t) => {
     if (!id || !t) return null;
@@ -2731,7 +2742,7 @@ async function handleScanRoute(path, request, url, env, ctx) {
     const r = await loadRoundup(form.get('id'), form.get('t'));
     if (!r) return gone();
     const rec = await publishRoundup(r, env);
-    return scanPage('Posted', esc => `<h1>Posted ✓</h1><p><strong>${esc(r.employer)} is hiring</strong> is live on the board. Its Instagram and Facebook post goes out within the hour.</p><p><a href="${site}/job-board.html?id=${esc(rec.id)}">See it on the board</a></p>`);
+    return scanPage('Posted', esc => `<h1>Posted ✓</h1><p><strong>${esc(r.employer)} is hiring</strong> is live on the board. Its Instagram and Facebook post goes out within the hour.</p><p><a href="${site}/jobs/${esc(rec.id)}">See it on the board</a></p>`);
   }
   if (path === '/scan/review-all' && request.method === 'GET') {
     const w = url.searchParams.get('w'), t = url.searchParams.get('t');
@@ -3059,7 +3070,7 @@ ${rows.map(r => `<div class="card"><strong>${esc(r.l.employer)}</strong><div cla
   // ── The employer's side ──
   // An invite that's been used shows the live listing again (re-opened email,
   // back button, double tap) rather than looking like it failed.
-  const alreadyLive = inv => scanPage('Live', esc => `<h1>You're already live ✓</h1><p>Your listing from this invite is on Dublin Coffee Jobs now.</p><p><a href="${site}/job-board.html?id=${esc(inv.usedListingId)}">See your listing</a></p><p class="meta">Got another role? Post it free any time at <a href="${site}/job-board.html">dublincoffeejobs.com</a>.</p>`);
+  const alreadyLive = inv => scanPage('Live', esc => `<h1>You're already live ✓</h1><p>Your listing from this invite is on Dublin Coffee Jobs now.</p><p><a href="${site}/jobs/${esc(inv.usedListingId)}">See your listing</a></p><p class="meta">Got another role? Post it free any time at <a href="${site}/job-board.html">dublincoffeejobs.com</a>.</p>`);
   const expired = () => scanPage('Link expired', () => `<h1>This link has expired</h1><p>No problem, you can post your job free on <a href="${site}/job-board.html">dublincoffeejobs.com</a>. It only takes a couple of minutes.</p>`);
   if (path === '/invite/yes' && request.method === 'GET') {
     const inv = await loadInvite(url.searchParams.get('id'), url.searchParams.get('t'));
@@ -3095,7 +3106,7 @@ ${rows.map(r => `<div class="card"><strong>${esc(r.l.employer)}</strong><div cla
     await env.FDC_STORE.put(`invite:${inv.id}`, JSON.stringify({ ...inv, usedListingId: id, usedAt: Date.now() }), { expirationTtl: 60 * 60 * 24 * 60 });
     ctx.waitUntil(postToSocial(record, env));
     ctx.waitUntil(sendListingConfirmation(record, env));
-    return scanPage('Live', esc => `<h1>You're live ✓</h1><p><strong>${esc(v.title)}</strong> at ${esc(v.venue)} is on Dublin Coffee Jobs now and going out on Instagram and Facebook.</p><p><a href="${site}/job-board.html?id=${esc(id)}">See your listing</a></p><p class="meta">Got more roles? Post them free any time at <a href="${site}/job-board.html">dublincoffeejobs.com</a>.</p>`);
+    return scanPage('Live', esc => `<h1>You're live ✓</h1><p><strong>${esc(v.title)}</strong> at ${esc(v.venue)} is on Dublin Coffee Jobs now and going out on Instagram and Facebook.</p><p><a href="${site}/jobs/${esc(id)}">See your listing</a></p><p class="meta">Got more roles? Post them free any time at <a href="${site}/job-board.html">dublincoffeejobs.com</a>.</p>`);
   }
   if (path === '/invite/stop' && request.method === 'GET') {
     // Only shows a button: email security checkers open every link in an email,
